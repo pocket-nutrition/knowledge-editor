@@ -15,7 +15,7 @@ use super::AppState;
 pub struct CompletenessScore {
     /// 0..=100 weighted blend of the three dimensions below.
     pub overall: u8,
-    /// Metadata richness (name_fr, typical_state, can_eat_*, aliases).
+    /// Metadata richness (French name, typical_state, can_eat_*, aliases).
     pub identity: u8,
     /// Source mapping coverage / validation status.
     pub sources: u8,
@@ -122,7 +122,7 @@ fn tally_relationships<'a>(
 
 fn score_identity(i: &Ingredient) -> u8 {
     let mut s = 0u32;
-    if i.name_fr.as_deref().map_or(false, |n| !n.is_empty()) {
+    if i.name("fr").is_some_and(|n| !n.is_empty()) {
         s += 40;
     }
     if i.typical_state.is_some() {
@@ -235,25 +235,7 @@ pub fn list_ingredients(
                 OrphansFilter::Hide => !is_orphan,
             }
         })
-        .filter(|i| {
-            if query.is_empty() {
-                return true;
-            }
-            let hay = [
-                Some(i.name_en.as_str()),
-                i.name_fr.as_deref(),
-                Some(i.id.as_str()),
-            ];
-            let direct = hay
-                .into_iter()
-                .flatten()
-                .any(|s| s.to_lowercase().contains(&query));
-            if direct {
-                return true;
-            }
-            let mut aliases = i.aliases_en.iter().chain(i.aliases_fr.iter()).flatten();
-            aliases.any(|a| a.to_lowercase().contains(&query))
-        })
+        .filter(|i| query.is_empty() || i.matches(&query))
         .collect();
 
     // Facets computed over the unfiltered population so the dropdown stays
@@ -284,8 +266,9 @@ pub fn list_ingredients(
         })
         .collect();
 
-    let by_name =
-        |a: &Ingredient, b: &Ingredient| a.name_en.to_lowercase().cmp(&b.name_en.to_lowercase());
+    let by_name = |a: &Ingredient, b: &Ingredient| {
+        a.name_en().to_lowercase().cmp(&b.name_en().to_lowercase())
+    };
     let unvalidated =
         |c: &CompletenessScore| c.mapping_count.saturating_sub(c.validated_mapping_count);
     match sort {
@@ -314,8 +297,8 @@ pub fn list_ingredients(
         .take(limit)
         .map(|(i, completeness)| IngredientSummary {
             id: i.id.clone(),
-            name_en: i.name_en.clone(),
-            name_fr: i.name_fr.clone(),
+            name_en: i.name_en().to_string(),
+            name_fr: i.name("fr").map(String::from),
             food_group: i.food_group.clone(),
             states: i.states.keys().cloned().collect(),
             display_unit: i.display_unit.clone(),
@@ -390,7 +373,7 @@ pub fn save_ingredient(
 }
 
 /// Creates a new ingredient that copies every field of `source_id` except `id`
-/// and `name_en`. Source mappings are NOT copied (they live in separate YAMLs
+/// and the English name. Source mappings are NOT copied (they live in separate YAMLs
 /// keyed by canonical_ingredient_id), so the clone starts with zero mappings —
 /// the curator attaches new ones to give it different nutrition.
 ///
@@ -428,7 +411,7 @@ pub fn clone_ingredient(
     };
 
     clone.id = new_id.to_string();
-    clone.name_en = new_name_en.to_string();
+    clone.names.entry("en".into()).or_default().name = new_name_en.to_string();
 
     // Same validate -> atomic write -> index path as save_ingredient. The
     // id pattern (^[a-z0-9_]{1,128}$) and name minLength are enforced here.

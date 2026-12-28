@@ -5,9 +5,16 @@ import type { Source, SourceMapping } from "../../lib/types";
 const ALL_SOURCES: Source[] = [
   "ciqual",
   "mccance",
-  "usda",
   "usda_foundation",
   "usda_sr",
+  "bls",
+  "nevo",
+  "matvaretabellen",
+  "livsmedelsverket",
+  "frida",
+  "fineli",
+  "isgem",
+  "crea",
   "reference",
 ];
 

@@ -10,12 +10,13 @@
 //! Mutation history is appended to $KNOWLEDGE_REPO/.review-history.jsonl.
 //!
 //! Actor model:
-//!   actor="claude" → confidence ≤ 0.9, match_method="ai_review"  (default)
+//!   actor="ai" → confidence ≤ 0.9, match_method="ai_review"  (default)
 //!   actor="human"  → confidence = 1.0, match_method="manual"
 //!
 //! Build:  cargo build --bin review-mcp   (from src-tauri/)
 //! Run:    POCKET_NUTRITION_KNOWLEDGE_PATH=/path/to/repo ./review-mcp
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
@@ -29,8 +30,8 @@ use pocket_nutrition_knowledge_editor_lib::{
     error::AppResult,
     indexer::Index,
     model::{
-        FoodGroup, Ingredient, ServingMode, Source, SourceMapping, SourceMappingCookingMethod,
-        TypicalState,
+        Actor, FoodGroup, FoodNames, Ingredient, ServingMode, Source, SourceMapping,
+        SourceMappingCookingMethod, TypicalState,
     },
     repo::Repo,
     schema::Schemas,
@@ -64,6 +65,7 @@ const FALLBACK_SERVING_UNITS: &[&str] = &[
     "cup",
     "handful",
     "small_handful",
+    "leaf_handful",
     "glass",
 ];
 
@@ -229,7 +231,7 @@ fn simple_now() -> String {
 fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
     let mut y = 1970u64;
     loop {
-        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
         let yd = if leap { 366 } else { 365 };
         if days < yd {
             break;
@@ -237,7 +239,7 @@ fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
         days -= yd;
         y += 1;
     }
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
     let mds: &[u64] = if leap {
         &[31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
     } else {
@@ -375,15 +377,15 @@ fn tool_definitions() -> Vec<Value> {
           json!({"type":"object","properties":{"offset":{"type":"integer","default":0},"limit":{"type":"integer","default":20}}})),
         t("get_review_progress","Return {total, reviewed_count, remaining}.",
           json!({"type":"object","properties":{}})),
-        t("mark_reviewed","Mark an ingredient as reviewed. actor='claude' (default, ai_reviewed_ids) or 'human' (human_reviewed_ids, supersedes AI).",
-          json!({"type":"object","required":["ingredient_id"],"properties":{"ingredient_id":{"type":"string"},"actor":{"type":"string","enum":["claude","human"],"default":"claude"}}})),
+        t("mark_reviewed","Mark an ingredient as reviewed. actor='ai' (default, ai_reviewed_ids) or 'human' (human_reviewed_ids, supersedes AI).",
+          json!({"type":"object","required":["ingredient_id"],"properties":{"ingredient_id":{"type":"string"},"actor":{"type":"string","enum":["ai","human"],"default":"ai"}}})),
         t("get_dry_run_sample","Return a representative sample: per_group ingredients per food_group from the most-mapped. Use to calibrate the review prompt before the full run.",
           json!({"type":"object","properties":{"per_group":{"type":"integer","default":2,"description":"1-5 ingredients per food group"}}})),
 
         // Ingredient read
         t("get_ingredient","Get full ingredient + linked mappings + cooking relationships.",
           json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}})),
-        t("search_ingredients","Full-text search on name_en, name_fr, id for reassignment target lookup.",
+        t("search_ingredients","Full-text search on the id and on the names, plurals and aliases of every language, for reassignment target lookup.",
           json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer","default":10}}})),
         t("list_ingredients","List with filters. sort options: name | mapping_count_desc | score_desc | unvalidated_desc.",
           json!({"type":"object","properties":{"search":{"type":"string"},"food_group":{"type":"string"},"sort":{"type":"string"},"orphans_filter":{"type":"string","enum":["hide","only","all"]},"offset":{"type":"integer","default":0},"limit":{"type":"integer","default":50}}})),
@@ -413,14 +415,14 @@ fn tool_definitions() -> Vec<Value> {
           json!({"type":"object","required":["id","state_key"],"properties":{"id":{"type":"string"},"state_key":{"type":"string","enum":["raw","cooked","processed"]},"portion_g":{"type":["number","null"]},"dry_run":{"type":"boolean","default":false}}})),
         t("set_ingredient_state_density","Set density_g_ml for a state. null to clear.",
           json!({"type":"object","required":["id","state_key"],"properties":{"id":{"type":"string"},"state_key":{"type":"string","enum":["raw","cooked","processed"]},"density_g_ml":{"type":["number","null"]},"dry_run":{"type":"boolean","default":false}}})),
-        t("set_ingredient_serving_unit_types","Set serving_unit_types — the culinary measures offered in the UI for non-countable foods (pinch, teaspoon, tablespoon, cup, handful, small_handful, glass). Only units known to serving_unit_types.yaml are accepted; unknown names are rejected — propose them for human wiring instead. Resolves to grams via the ingredient's density. Pass [] or null to clear.",
+        t("set_ingredient_serving_unit_types","Set serving_unit_types — the culinary measures offered in the UI for non-countable foods (pinch, teaspoon, tablespoon, cup, handful, small_handful, leaf_handful, glass, shot, bowl, scoop). Only units known to serving_unit_types.yaml are accepted; unknown names are rejected — propose them for human wiring instead. Resolves to grams via the ingredient's density. Pass [] or null to clear.",
           json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"},"serving_unit_types":{"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]},"dry_run":{"type":"boolean","default":false}}})),
 
         // Mapping tools (all support dry_run)
         t("set_mapping_cooking_method","Set cooking_method on a source mapping.",
           json!({"type":"object","required":["source","source_id","cooking_method"],"properties":{"source":{"type":"string"},"source_id":{"type":"string"},"cooking_method":{"type":"string","enum":["raw","boiled","steamed","grilled","roasted","fried","cooked","dry"]},"dry_run":{"type":"boolean","default":false}}})),
-        t("link_mapping","Link (or reassign) a mapping. actor='claude' (default): confidence=0.9, match_method=ai_review. actor='human': confidence=1.0, match_method=manual.",
-          json!({"type":"object","required":["source","source_id","ingredient_id"],"properties":{"source":{"type":"string"},"source_id":{"type":"string"},"ingredient_id":{"type":"string"},"actor":{"type":"string","enum":["claude","human"],"default":"claude"},"dry_run":{"type":"boolean","default":false}}})),
+        t("link_mapping","Link (or reassign) a mapping. actor='ai' (default): confidence=0.9, match_method=ai_review. actor='human': confidence=1.0, match_method=manual.",
+          json!({"type":"object","required":["source","source_id","ingredient_id"],"properties":{"source":{"type":"string"},"source_id":{"type":"string"},"ingredient_id":{"type":"string"},"actor":{"type":"string","enum":["ai","human"],"default":"ai"},"dry_run":{"type":"boolean","default":false}}})),
         t("unlink_mapping","Clear canonical_ingredient_id — mapping re-enters the unlinked pool.",
           json!({"type":"object","required":["source","source_id"],"properties":{"source":{"type":"string"},"source_id":{"type":"string"},"dry_run":{"type":"boolean","default":false}}})),
         t("mark_mapping_composite","Mark mapping as intentionally un-mappable (multi-ingredient dish).",
@@ -431,22 +433,20 @@ fn tool_definitions() -> Vec<Value> {
           json!({"type":"object","required":["query"],"properties":{"source":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer","default":20}}})),
 
         // Translation / aliases (AI-fillable fields)
-        t("set_ingredient_name_fr","Set or clear the French name. Pass null to clear.",
-          json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"},"name_fr":{"type":["string","null"]},"dry_run":{"type":"boolean","default":false}}})),
-        t("set_ingredient_name_en","Set the canonical English name (required field, cannot be empty or null). Use to fix English-only/capitalized seed names, e.g. 'Bigorneau' -> 'periwinkle'.",
-          json!({"type":"object","required":["id","name_en"],"properties":{"id":{"type":"string"},"name_en":{"type":"string","minLength":1},"dry_run":{"type":"boolean","default":false}}})),
-        t("set_ingredient_aliases","Set aliases_en or aliases_fr. Pass aliases: null to clear.",
-          json!({"type":"object","required":["id","lang","aliases"],"properties":{"id":{"type":"string"},"lang":{"type":"string","enum":["en","fr"]},"aliases":{"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]},"dry_run":{"type":"boolean","default":false}}})),
-        t("set_ingredient_plural","Set name_en_plural or name_fr_plural. Pass plural: null to clear.",
-          json!({"type":"object","required":["id","lang"],"properties":{"id":{"type":"string"},"lang":{"type":"string","enum":["en","fr"]},"plural":{"type":["string","null"]},"dry_run":{"type":"boolean","default":false}}})),
-        t("set_ingredient_unit_label","Set unit_label_en or unit_label_fr — the label for ONE unit when serving_mode='item' (e.g. 'slice'/'tranche', 'clove'/'gousse'). Required when serving_mode=item. Pass unit_label: null to clear.",
-          json!({"type":"object","required":["id","lang"],"properties":{"id":{"type":"string"},"lang":{"type":"string","enum":["en","fr"]},"unit_label":{"type":["string","null"]},"dry_run":{"type":"boolean","default":false}}})),
+        t("set_ingredient_name","Set the name in one language (names.<lang>.name). Pass name: null to remove the language; English cannot be removed. Use lang 'en' to fix untranslated/capitalized seed names, e.g. 'Bigorneau' -> 'periwinkle'.",
+          json!({"type":"object","required":["id","lang","name"],"properties":{"id":{"type":"string"},"lang":{"type":"string","pattern":"^[a-z]{2}$"},"name":{"type":["string","null"]},"dry_run":{"type":"boolean","default":false}}})),
+        t("set_ingredient_aliases","Set names.<lang>.aliases. The language must have a name. Pass aliases: null to clear.",
+          json!({"type":"object","required":["id","lang","aliases"],"properties":{"id":{"type":"string"},"lang":{"type":"string","pattern":"^[a-z]{2}$"},"aliases":{"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]},"dry_run":{"type":"boolean","default":false}}})),
+        t("set_ingredient_plural","Set names.<lang>.plural. The language must have a name. Pass plural: null to clear.",
+          json!({"type":"object","required":["id","lang"],"properties":{"id":{"type":"string"},"lang":{"type":"string","pattern":"^[a-z]{2}$"},"plural":{"type":["string","null"]},"dry_run":{"type":"boolean","default":false}}})),
+        t("set_ingredient_unit_label","Set names.<lang>.unit_label — the label for ONE unit when serving_mode='item' (e.g. 'slice'/'tranche', 'clove'/'gousse'). Required when serving_mode=item. The language must have a name. Pass unit_label: null to clear.",
+          json!({"type":"object","required":["id","lang"],"properties":{"id":{"type":"string"},"lang":{"type":"string","pattern":"^[a-z]{2}$"},"unit_label":{"type":["string","null"]},"dry_run":{"type":"boolean","default":false}}})),
 
         // Bulk review application
         t("apply_review","Bulk-apply a full ingredient review in ONE call: patch ingredient fields, patch per-state portion/density, run mapping ops, and optionally mark reviewed. The ingredient is schema-validated and written ONCE; every field change still gets its own audit line in .review-history.jsonl. Prefer this over chains of set_ingredient_* calls. All inputs are validated before any write; mapping ops then apply in order (an op failure reports how many were applied).",
           json!({"type":"object","required":["ingredient_id"],"properties":{
             "ingredient_id":{"type":"string"},
-            "fields":{"type":"object","description":"Ingredient field patches, key -> new value (null clears nullable fields). Allowed keys: name_en, name_fr, name_en_plural, name_fr_plural, unit_label_en, unit_label_fr, can_eat_raw, can_eat_cooked, display_unit ('g'|'ml'|null), serving_mode (item|weight|volume|measure|null), typical_state (raw|cooked|processed|boiled|steamed|grilled|roasted|fried|null), food_group, aliases_en, aliases_fr, serving_unit_types (validated against serving_unit_types.yaml)."},
+            "fields":{"type":"object","description":"Ingredient field patches, key -> new value (null clears nullable fields). Allowed keys: names.<lang>.name (null removes the language), names.<lang>.plural, names.<lang>.aliases, names.<lang>.unit_label (<lang> = two-letter code, e.g. names.fr.name), can_eat_raw, can_eat_cooked, display_unit ('g'|'ml'|null), serving_mode (item|weight|volume|measure|null), typical_state (raw|cooked|processed|boiled|steamed|grilled|roasted|fried|null), food_group, serving_unit_types (validated against serving_unit_types.yaml)."},
             "states":{"type":"object","description":"Per-state patches: {\"raw\"|\"cooked\"|\"processed\": {portion_g?: number|null, density_g_ml?: number|null}}. Only the keys present are touched."},
             "mapping_ops":{"type":"array","description":"Mapping operations applied in order.","items":{"type":"object","required":["op","source","source_id"],"properties":{
               "op":{"type":"string","enum":["link","unlink","composite","set_cooking_method"]},
@@ -455,7 +455,7 @@ fn tool_definitions() -> Vec<Value> {
               "ingredient_id":{"type":"string","description":"link target (required for op=link)"},
               "cooking_method":{"type":"string","enum":["raw","boiled","steamed","grilled","roasted","fried","cooked","dry"],"description":"required for op=set_cooking_method"}}}},
             "mark_reviewed":{"type":"boolean","default":false,"description":"Mark the ingredient reviewed after all changes succeed."},
-            "actor":{"type":"string","enum":["claude","human"],"default":"claude","description":"Used for link confidence/match_method and for mark_reviewed."},
+            "actor":{"type":"string","enum":["ai","human"],"default":"ai","description":"Used for link confidence/match_method and for mark_reviewed."},
             "dry_run":{"type":"boolean","default":false}}})),
     ]
 }
@@ -505,11 +505,10 @@ fn call_tool(state: &AppState, name: &str, args: &Value) -> Result<Value, String
         "mark_mapping_composite" => tool_mark_mapping_composite(state, args),
         "validate_mapping" => tool_validate_mapping(state, args),
         "search_unlinked_mappings" => tool_search_unlinked_mappings(state, args),
-        "set_ingredient_name_fr" => tool_set_ingredient_name_fr(state, args),
-        "set_ingredient_name_en" => tool_set_ingredient_name_en(state, args),
-        "set_ingredient_aliases" => tool_set_ingredient_aliases(state, args),
-        "set_ingredient_plural" => tool_set_ingredient_plural(state, args),
-        "set_ingredient_unit_label" => tool_set_ingredient_unit_label(state, args),
+        "set_ingredient_name" => tool_set_names_field(state, args, "name"),
+        "set_ingredient_aliases" => tool_set_names_field(state, args, "aliases"),
+        "set_ingredient_plural" => tool_set_names_field(state, args, "plural"),
+        "set_ingredient_unit_label" => tool_set_names_field(state, args, "unit_label"),
         "apply_review" => tool_apply_review(state, args),
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -540,8 +539,7 @@ fn mapping_counts(idx: &Index) -> HashMap<String, u32> {
 fn ingredient_summary(i: &Ingredient, mapping_count: u32, reviewed_by: Option<&str>) -> Value {
     json!({
         "id": i.id,
-        "name_en": i.name_en,
-        "name_fr": i.name_fr,
+        "names": i.names,
         "food_group": serde_json::to_value(&i.food_group).unwrap_or(json!(null)),
         "mapping_count": mapping_count,
         "reviewed": reviewed_by.is_some(),
@@ -580,7 +578,7 @@ fn tool_list_review_queue(state: &AppState, args: &Value) -> Result<Value, Strin
         rank(&a.id)
             .cmp(&rank(&b.id))
             .then_with(|| cb.cmp(ca))
-            .then_with(|| a.name_en.to_lowercase().cmp(&b.name_en.to_lowercase()))
+            .then_with(|| a.name_en().to_lowercase().cmp(&b.name_en().to_lowercase()))
     });
 
     let total = items.len();
@@ -613,9 +611,9 @@ fn tool_mark_reviewed(state: &AppState, args: &Value) -> Result<Value, String> {
     let id = args["ingredient_id"]
         .as_str()
         .ok_or("missing ingredient_id")?;
-    let actor = args["actor"].as_str().unwrap_or("claude");
-    if !["claude", "human"].contains(&actor) {
-        return Err(format!("actor must be 'claude' or 'human', got '{actor}'"));
+    let actor = args["actor"].as_str().unwrap_or("ai");
+    if !["ai", "human"].contains(&actor) {
+        return Err(format!("actor must be 'ai' or 'human', got '{actor}'"));
     }
     if !state.index.read().ingredients.contains_key(id) {
         return Err(format!("ingredient {id} not found"));
@@ -701,23 +699,15 @@ fn tool_search_ingredients(state: &AppState, args: &Value) -> Result<Value, Stri
     let mut results: Vec<Value> = idx
         .ingredients
         .values()
-        .filter(|i| {
-            i.name_en.to_lowercase().contains(&q)
-                || i.name_fr
-                    .as_deref()
-                    .map_or(false, |n| n.to_lowercase().contains(&q))
-                || i.id.to_lowercase().contains(&q)
-        })
+        .filter(|i| i.matches(&q))
         .map(|i| {
-            json!({"id": i.id, "name_en": i.name_en, "name_fr": i.name_fr,
+            json!({"id": i.id, "names": i.names,
                         "food_group": serde_json::to_value(&i.food_group).unwrap_or(json!(null))})
         })
         .collect();
     results.sort_by(|a, b| {
-        a["name_en"]
-            .as_str()
-            .unwrap_or("")
-            .cmp(b["name_en"].as_str().unwrap_or(""))
+        let name = |v: &Value| v["names"]["en"]["name"].as_str().unwrap_or("").to_string();
+        name(a).cmp(&name(b))
     });
     results.truncate(limit);
     Ok(json!({"results": results}))
@@ -736,18 +726,9 @@ fn tool_list_ingredients(state: &AppState, args: &Value) -> Result<Value, String
     let mut items: Vec<(&Ingredient, u32)> = idx
         .ingredients
         .values()
+        .filter(|i| search.is_empty() || i.matches(&search))
         .filter(|i| {
-            if search.is_empty() {
-                return true;
-            }
-            i.name_en.to_lowercase().contains(&search)
-                || i.name_fr
-                    .as_deref()
-                    .map_or(false, |n| n.to_lowercase().contains(&search))
-                || i.id.to_lowercase().contains(&search)
-        })
-        .filter(|i| {
-            fg_filter.map_or(true, |fg| {
+            fg_filter.is_none_or(|fg| {
                 serde_json::to_value(&i.food_group)
                     .ok()
                     .and_then(|v| v.as_str().map(|s| s == fg))
@@ -759,11 +740,9 @@ fn tool_list_ingredients(state: &AppState, args: &Value) -> Result<Value, String
 
     match sort {
         "mapping_count_desc" => {
-            items.sort_by(|(a, ca), (b, cb)| cb.cmp(ca).then_with(|| a.name_en.cmp(&b.name_en)))
+            items.sort_by(|(a, ca), (b, cb)| cb.cmp(ca).then_with(|| a.name_en().cmp(b.name_en())))
         }
-        _ => {
-            items.sort_by(|(a, _), (b, _)| a.name_en.to_lowercase().cmp(&b.name_en.to_lowercase()))
-        }
+        _ => items.sort_by_key(|(a, _)| a.name_en().to_lowercase()),
     }
 
     let total = items.len();
@@ -809,6 +788,24 @@ fn save_ingredient_inner(state: &AppState, ingredient: Ingredient) -> AppResult<
         .ingredients
         .insert(ingredient.id.clone(), ingredient.clone());
     Ok(serde_json::to_value(&ingredient).unwrap_or(json!(null)))
+}
+
+/// The names block of a fork: its new names, with only the unit labels of the source food.
+fn renamed(
+    source: &BTreeMap<String, FoodNames>,
+    new_names: [(&str, Option<String>); 2],
+) -> BTreeMap<String, FoodNames> {
+    new_names
+        .into_iter()
+        .filter_map(|(lang, name)| {
+            let entry = FoodNames {
+                name: name?,
+                unit_label: source.get(lang).and_then(|n| n.unit_label.clone()),
+                ..FoodNames::default()
+            };
+            Some((lang.to_string(), entry))
+        })
+        .collect()
 }
 
 fn tool_clone_ingredient(state: &AppState, args: &Value) -> Result<Value, String> {
@@ -861,13 +858,11 @@ fn tool_clone_ingredient(state: &AppState, args: &Value) -> Result<Value, String
 
     let before = serde_json::to_value(&clone).unwrap_or(json!(null));
     clone.id = new_id.to_string();
-    clone.name_en = new_name.to_string();
-    clone.name_fr = new_name_fr;
-    clone.name_en_plural = None;
-    clone.name_fr_plural = None;
+    clone.names = renamed(
+        &clone.names,
+        [("en", Some(new_name.to_string())), ("fr", new_name_fr)],
+    );
     clone.notes = None;
-    clone.aliases_en = None;
-    clone.aliases_fr = None;
     clone.serving_unit_types = None;
     let after = serde_json::to_value(&clone).unwrap_or(json!(null));
 
@@ -1185,22 +1180,19 @@ fn tool_link_mapping(state: &AppState, args: &Value) -> Result<Value, String> {
         .as_str()
         .ok_or("missing ingredient_id")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let actor = args["actor"].as_str().unwrap_or("claude");
+    let actor = args["actor"].as_str().unwrap_or("ai");
 
     if !state.index.read().ingredients.contains_key(ingredient_id) {
         return Err(format!("target ingredient {ingredient_id} not found"));
     }
 
-    let (match_method, confidence): (&str, f64) = match actor {
-        "human" => ("manual", 1.0),
-        _ => ("ai_review", 0.9),
+    let (match_method, confidence): (&str, f64) = {
+        let actor = Actor::parse(actor);
+        (actor.match_method(), actor.confidence())
     };
 
     let result = update_mapping(state, source, source_id, dry_run, |m| {
-        m.canonical_ingredient_id = Some(ingredient_id.to_string());
-        m.match_method = Some(match_method.into());
-        m.confidence = Some(confidence);
-        Ok(())
+        m.link_to(ingredient_id, Actor::parse(actor))
     })?;
 
     if !dry_run {
@@ -1222,7 +1214,7 @@ fn tool_unlink_mapping(state: &AppState, args: &Value) -> Result<Value, String> 
     let source_id = args["source_id"].as_str().ok_or("missing source_id")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
     update_mapping(state, source, source_id, dry_run, |m| {
-        m.canonical_ingredient_id = None;
+        m.unlink(Actor::parse(args["actor"].as_str().unwrap_or("ai")));
         Ok(())
     })
 }
@@ -1241,14 +1233,7 @@ fn tool_validate_mapping(state: &AppState, args: &Value) -> Result<Value, String
     let source = parse_source(args["source"].as_str().ok_or("missing source")?)?;
     let source_id = args["source_id"].as_str().ok_or("missing source_id")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    update_mapping(state, source, source_id, dry_run, |m| {
-        if !m.is_linked() {
-            return Err("cannot validate an unlinked or composite mapping".into());
-        }
-        m.match_method = Some("manual".into());
-        m.confidence = Some(1.0);
-        Ok(())
-    })
+    update_mapping(state, source, source_id, dry_run, |m| m.confirm_link())
 }
 
 fn tool_search_unlinked_mappings(state: &AppState, args: &Value) -> Result<Value, String> {
@@ -1260,14 +1245,14 @@ fn tool_search_unlinked_mappings(state: &AppState, args: &Value) -> Result<Value
         .mappings
         .values()
         .filter(|m| m.is_unlinked())
-        .filter(|m| source_filter.map_or(true, |s| m.source == s))
+        .filter(|m| source_filter.is_none_or(|s| m.source == s))
         .filter(|m| {
             if q.is_empty() {
                 return true;
             }
             m.label
                 .as_deref()
-                .map_or(false, |l| l.to_lowercase().contains(&q))
+                .is_some_and(|l| l.to_lowercase().contains(&q))
                 || m.source_id.to_lowercase().contains(&q)
         })
         .map(|m| serde_json::to_value(m).unwrap_or(json!(null)))
@@ -1284,103 +1269,14 @@ fn tool_search_unlinked_mappings(state: &AppState, args: &Value) -> Result<Value
 
 // ── Translation / aliases tools ───────────────────────────────────────────────
 
-fn tool_set_ingredient_name_fr(state: &AppState, args: &Value) -> Result<Value, String> {
+/// set_ingredient_name / _aliases / _plural / _unit_label: one field of names.<lang>.
+fn tool_set_names_field(state: &AppState, args: &Value, field: &str) -> Result<Value, String> {
     let id = args["id"].as_str().ok_or("missing id")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let name_fr = if args["name_fr"].is_null() {
-        None
-    } else {
-        args["name_fr"].as_str().map(String::from)
-    };
+    let lang = args["lang"].as_str().ok_or("missing lang")?;
     update_ingredient(state, id, dry_run, |i| {
-        i.name_fr = name_fr;
-        Ok(())
+        set_names_field(&mut i.names, lang, field, &args[field])
     })
-}
-
-fn tool_set_ingredient_name_en(state: &AppState, args: &Value) -> Result<Value, String> {
-    let id = args["id"].as_str().ok_or("missing id")?;
-    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let name_en = args["name_en"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("name_en is required and cannot be empty")?
-        .to_string();
-    update_ingredient(state, id, dry_run, |i| {
-        i.name_en = name_en;
-        Ok(())
-    })
-}
-
-fn tool_set_ingredient_aliases(state: &AppState, args: &Value) -> Result<Value, String> {
-    let id = args["id"].as_str().ok_or("missing id")?;
-    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let lang = args["lang"].as_str().ok_or("missing lang (en|fr)")?;
-    let aliases: Option<Vec<String>> = if args["aliases"].is_null() {
-        None
-    } else {
-        args["aliases"].as_array().map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-    };
-    match lang {
-        "en" => update_ingredient(state, id, dry_run, |i| {
-            i.aliases_en = aliases;
-            Ok(())
-        }),
-        "fr" => update_ingredient(state, id, dry_run, |i| {
-            i.aliases_fr = aliases;
-            Ok(())
-        }),
-        _ => Err(format!("lang must be 'en' or 'fr', got '{lang}'")),
-    }
-}
-
-fn tool_set_ingredient_plural(state: &AppState, args: &Value) -> Result<Value, String> {
-    let id = args["id"].as_str().ok_or("missing id")?;
-    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let lang = args["lang"].as_str().ok_or("missing lang (en|fr)")?;
-    let plural = if args["plural"].is_null() {
-        None
-    } else {
-        args["plural"].as_str().map(String::from)
-    };
-    match lang {
-        "en" => update_ingredient(state, id, dry_run, |i| {
-            i.name_en_plural = plural;
-            Ok(())
-        }),
-        "fr" => update_ingredient(state, id, dry_run, |i| {
-            i.name_fr_plural = plural;
-            Ok(())
-        }),
-        _ => Err(format!("lang must be 'en' or 'fr', got '{lang}'")),
-    }
-}
-
-fn tool_set_ingredient_unit_label(state: &AppState, args: &Value) -> Result<Value, String> {
-    let id = args["id"].as_str().ok_or("missing id")?;
-    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let lang = args["lang"].as_str().ok_or("missing lang (en|fr)")?;
-    let label = if args["unit_label"].is_null() {
-        None
-    } else {
-        args["unit_label"].as_str().map(String::from)
-    };
-    match lang {
-        "en" => update_ingredient(state, id, dry_run, |i| {
-            i.unit_label_en = label;
-            Ok(())
-        }),
-        "fr" => update_ingredient(state, id, dry_run, |i| {
-            i.unit_label_fr = label;
-            Ok(())
-        }),
-        _ => Err(format!("lang must be 'en' or 'fr', got '{lang}'")),
-    }
 }
 
 // ── Bulk review application ───────────────────────────────────────────────────
@@ -1429,6 +1325,54 @@ fn opt_enum<T: serde::de::DeserializeOwned>(v: &Value, what: &str) -> Result<Opt
         .map_err(|_| format!("unknown {what}: {v}"))
 }
 
+/// Set names.<lang>.<field>; null clears it. Clearing the name removes the language, so the other
+/// fields can only be set on a language that has a name.
+fn set_names_field(
+    names: &mut BTreeMap<String, FoodNames>,
+    lang: &str,
+    field: &str,
+    v: &Value,
+) -> Result<(), String> {
+    if lang.len() != 2 || !lang.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Err(format!(
+            "lang must be a two-letter code such as 'fr', got '{lang}'"
+        ));
+    }
+    if field == "name" {
+        let name = opt_string(v)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        match name {
+            Some(name) => names.entry(lang.to_string()).or_default().name = name,
+            None if lang == "en" => return Err("the English name cannot be null or empty".into()),
+            None => {
+                names.remove(lang);
+            }
+        }
+        return Ok(());
+    }
+    let entry = match names.get_mut(lang) {
+        Some(entry) => entry,
+        None if v.is_null() => return Ok(()),
+        None => {
+            return Err(format!(
+                "no name in '{lang}' yet: set names.{lang}.name first"
+            ))
+        }
+    };
+    match field {
+        "plural" => entry.plural = opt_string(v)?,
+        "aliases" => entry.aliases = opt_string_vec(v)?,
+        "unit_label" => entry.unit_label = opt_string(v)?,
+        other => {
+            return Err(format!(
+                "unknown names field '{other}'. Allowed: name, plural, aliases, unit_label"
+            ))
+        }
+    }
+    Ok(())
+}
+
 /// Apply one `fields` patch entry to an in-memory ingredient. Mirrors the
 /// individual set_ingredient_* tools — same validation, same null-clears
 /// semantics — so apply_review stays behaviourally identical to a setter chain.
@@ -1438,20 +1382,10 @@ fn apply_ingredient_field(
     v: &Value,
     known_units: &HashSet<String>,
 ) -> Result<(), String> {
+    if let Some((lang, field)) = key.strip_prefix("names.").and_then(|k| k.split_once('.')) {
+        return set_names_field(&mut i.names, lang, field, v);
+    }
     match key {
-        "name_en" => {
-            i.name_en = v
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or("name_en cannot be null or empty")?
-                .to_string();
-        }
-        "name_fr" => i.name_fr = opt_string(v)?,
-        "name_en_plural" => i.name_en_plural = opt_string(v)?,
-        "name_fr_plural" => i.name_fr_plural = opt_string(v)?,
-        "unit_label_en" => i.unit_label_en = opt_string(v)?,
-        "unit_label_fr" => i.unit_label_fr = opt_string(v)?,
         "can_eat_raw" => i.can_eat_raw = opt_bool_strict(v)?,
         "can_eat_cooked" => i.can_eat_cooked = opt_bool_strict(v)?,
         "display_unit" => {
@@ -1459,7 +1393,9 @@ fn apply_ingredient_field(
                 Value::Null => None,
                 Value::String(s) if s == "g" || s == "ml" => Some(s.clone()),
                 other => {
-                    return Err(format!("display_unit must be 'g', 'ml', or null (got {other})"))
+                    return Err(format!(
+                        "display_unit must be 'g', 'ml', or null (got {other})"
+                    ))
                 }
             };
         }
@@ -1469,8 +1405,6 @@ fn apply_ingredient_field(
             i.food_group = serde_json::from_value(v.clone())
                 .map_err(|_| format!("unknown food_group: {v}"))?;
         }
-        "aliases_en" => i.aliases_en = opt_string_vec(v)?,
-        "aliases_fr" => i.aliases_fr = opt_string_vec(v)?,
         "serving_unit_types" => {
             i.serving_unit_types = match opt_string_vec(v)? {
                 None => None,
@@ -1486,9 +1420,9 @@ fn apply_ingredient_field(
         }
         other => {
             return Err(format!(
-                "unknown field '{other}'. Allowed: name_en, name_fr, name_en_plural, \
-                 name_fr_plural, unit_label_en, unit_label_fr, can_eat_raw, can_eat_cooked, \
-                 display_unit, serving_mode, typical_state, food_group, aliases_en, aliases_fr, \
+                "unknown field '{other}'. Allowed: names.<lang>.name, \
+                 names.<lang>.plural, names.<lang>.aliases, names.<lang>.unit_label, can_eat_raw, \
+                 can_eat_cooked, display_unit, serving_mode, typical_state, food_group, \
                  serving_unit_types"
             ))
         }
@@ -1588,8 +1522,8 @@ fn parse_mapping_ops(state: &AppState, v: &Value) -> Result<Vec<MappingOp>, Stri
             }
             other => {
                 return Err(format!(
-                    "mapping_ops[{n}]: unknown op '{other}' (link|unlink|composite|set_cooking_method)"
-                ))
+                "mapping_ops[{n}]: unknown op '{other}' (link|unlink|composite|set_cooking_method)"
+            ))
             }
         };
         ops.push(MappingOp {
@@ -1606,9 +1540,9 @@ fn tool_apply_review(state: &AppState, args: &Value) -> Result<Value, String> {
         .as_str()
         .ok_or("missing ingredient_id")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
-    let actor = args["actor"].as_str().unwrap_or("claude");
-    if !["claude", "human"].contains(&actor) {
-        return Err(format!("actor must be 'claude' or 'human', got '{actor}'"));
+    let actor = args["actor"].as_str().unwrap_or("ai");
+    if !["ai", "human"].contains(&actor) {
+        return Err(format!("actor must be 'ai' or 'human', got '{actor}'"));
     }
     let mark = args["mark_reviewed"].as_bool().unwrap_or(false);
 
@@ -1637,7 +1571,9 @@ fn tool_apply_review(state: &AppState, args: &Value) -> Result<Value, String> {
         let obj = states.as_object().ok_or("states must be an object")?;
         for (sk, patch) in obj {
             if !["raw", "cooked", "processed"].contains(&sk.as_str()) {
-                return Err(format!("states.{sk}: state_key must be raw|cooked|processed"));
+                return Err(format!(
+                    "states.{sk}: state_key must be raw|cooked|processed"
+                ));
             }
             let p = patch
                 .as_object()
@@ -1647,9 +1583,10 @@ fn tool_apply_review(state: &AppState, args: &Value) -> Result<Value, String> {
                 let parsed = if pv.is_null() {
                     None
                 } else {
-                    Some(pv.as_f64().ok_or_else(|| {
-                        format!("states.{sk}.{pk} must be a number or null")
-                    })?)
+                    Some(
+                        pv.as_f64()
+                            .ok_or_else(|| format!("states.{sk}.{pk} must be a number or null"))?,
+                    )
                 };
                 match pk.as_str() {
                     "portion_g" => entry.portion_g = parsed,
@@ -1708,9 +1645,9 @@ fn tool_apply_review(state: &AppState, args: &Value) -> Result<Value, String> {
         }
     }
 
-    let (match_method, confidence): (&str, f64) = match actor {
-        "human" => ("manual", 1.0),
-        _ => ("ai_review", 0.9),
+    let (match_method, confidence): (&str, f64) = {
+        let actor = Actor::parse(actor);
+        (actor.match_method(), actor.confidence())
     };
     let mut applied: Vec<Value> = Vec::new();
     for op in &ops {
@@ -1718,14 +1655,11 @@ fn tool_apply_review(state: &AppState, args: &Value) -> Result<Value, String> {
             MappingOpKind::Link { target } => {
                 let t = target.clone();
                 update_mapping(state, op.source, &op.source_id, false, |m| {
-                    m.canonical_ingredient_id = Some(t);
-                    m.match_method = Some(match_method.into());
-                    m.confidence = Some(confidence);
-                    Ok(())
+                    m.link_to(&t, Actor::parse(actor))
                 })
             }
             MappingOpKind::Unlink => update_mapping(state, op.source, &op.source_id, false, |m| {
-                m.canonical_ingredient_id = None;
+                m.unlink(Actor::parse(actor));
                 Ok(())
             }),
             MappingOpKind::Composite => {
@@ -1828,24 +1762,29 @@ mod tests {
     fn sample_ingredient() -> Ingredient {
         Ingredient {
             id: "test".into(),
-            name_en: "test".into(),
-            name_fr: None,
-            name_en_plural: None,
-            name_fr_plural: None,
+            names: BTreeMap::from([(
+                "en".into(),
+                FoodNames {
+                    name: "test".into(),
+                    ..FoodNames::default()
+                },
+            )]),
             serving_mode: None,
-            unit_label_en: None,
-            unit_label_fr: None,
             food_group: FoodGroup::Other,
             states: std::collections::BTreeMap::new(),
             notes: None,
             can_eat_raw: None,
             can_eat_cooked: None,
             typical_state: None,
-            aliases_en: None,
-            aliases_fr: None,
             serving_unit_types: None,
             display_unit: None,
             absorption_factors: None,
+            foodex2: None,
+            variant_of: None,
+            extends: None,
+            made_from: None,
+            part_of: None,
+            unavailable: None,
         }
     }
 
@@ -1856,20 +1795,54 @@ mod tests {
         assert_eq!(i.food_group, FoodGroup::Meat);
         apply_ingredient_field(&mut i, "can_eat_raw", &json!(false), &known()).unwrap();
         assert_eq!(i.can_eat_raw, Some(false));
-        apply_ingredient_field(&mut i, "name_fr", &json!("essai"), &known()).unwrap();
-        assert_eq!(i.name_fr.as_deref(), Some("essai"));
-        apply_ingredient_field(&mut i, "name_fr", &Value::Null, &known()).unwrap();
-        assert_eq!(i.name_fr, None);
+        apply_ingredient_field(&mut i, "names.fr.name", &json!("essai"), &known()).unwrap();
+        assert_eq!(i.name("fr"), Some("essai"));
+        apply_ingredient_field(&mut i, "names.fr.aliases", &json!(["test"]), &known()).unwrap();
+        assert_eq!(i.names["fr"].aliases, Some(vec!["test".to_string()]));
+        apply_ingredient_field(&mut i, "names.fr.name", &Value::Null, &known()).unwrap();
+        assert_eq!(i.name("fr"), None);
         apply_ingredient_field(&mut i, "serving_mode", &json!("item"), &known()).unwrap();
         assert_eq!(i.serving_mode, Some(ServingMode::Item));
+    }
+
+    #[test]
+    fn a_fork_keeps_only_the_unit_labels_of_the_names_it_replaces() {
+        let source = BTreeMap::from([(
+            "en".to_string(),
+            FoodNames {
+                name: "egg".into(),
+                plural: Some("eggs".into()),
+                aliases: Some(vec!["hen egg".into()]),
+                unit_label: Some("egg".into()),
+            },
+        )]);
+        let names = renamed(&source, [("en", Some("duck egg".into())), ("fr", None)]);
+        assert_eq!(names.len(), 1);
+        assert_eq!(
+            names["en"],
+            FoodNames {
+                name: "duck egg".into(),
+                unit_label: Some("egg".into()),
+                ..FoodNames::default()
+            }
+        );
     }
 
     #[test]
     fn apply_field_rejects_bad_values() {
         let mut i = sample_ingredient();
         assert!(apply_ingredient_field(&mut i, "display_unit", &json!("unit"), &known()).is_err());
-        assert!(apply_ingredient_field(&mut i, "food_group", &json!("not_a_group"), &known()).is_err());
-        assert!(apply_ingredient_field(&mut i, "name_en", &Value::Null, &known()).is_err());
+        assert!(
+            apply_ingredient_field(&mut i, "food_group", &json!("not_a_group"), &known()).is_err()
+        );
+        assert!(apply_ingredient_field(&mut i, "names.en.name", &Value::Null, &known()).is_err());
+        assert!(
+            apply_ingredient_field(&mut i, "names.deu.name", &json!("Test"), &known()).is_err()
+        );
+        assert!(
+            apply_ingredient_field(&mut i, "names.de.plural", &json!("Tests"), &known()).is_err()
+        );
+        assert!(apply_ingredient_field(&mut i, "name_en", &json!("old layout"), &known()).is_err());
         assert!(apply_ingredient_field(&mut i, "no_such_field", &json!(1), &known()).is_err());
         assert!(
             apply_ingredient_field(&mut i, "serving_unit_types", &json!(["mug"]), &known())

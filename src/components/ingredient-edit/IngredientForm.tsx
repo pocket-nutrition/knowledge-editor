@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { FOOD_GROUPS } from "../../lib/foodGroups";
+import { withoutEmptyLanguages, withoutUnitLabels } from "../../lib/foodNames";
 import type {
   Ingredient,
   StateKey,
@@ -13,10 +14,10 @@ import {
   FieldShell,
   KeyValueNumberField,
   NumberField,
-  StringListField,
   TextAreaField,
   TextField,
 } from "./fields";
+import { NamesField } from "./NamesField";
 
 const TYPICAL_STATES: readonly TypicalState[] = [
   "raw",
@@ -38,6 +39,7 @@ const SERVING_UNIT_TYPES = [
   "cup",
   "handful",
   "small_handful",
+  "leaf_handful",
   "glass",
   "shot",
   "bowl",
@@ -70,7 +72,7 @@ export function IngredientForm({
     setSubmitting(true);
     setError(null);
     try {
-      await onSave(draft);
+      await onSave({ ...draft, names: withoutEmptyLanguages(draft.names) });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -102,27 +104,6 @@ export function IngredientForm({
           required
           allowEmpty={false}
         />
-        <TextField
-          label="Name (EN)"
-          value={draft.name_en}
-          onChange={(v) => patch({ name_en: v ?? "" })}
-          required
-        />
-        <TextField
-          label="Name (FR)"
-          value={draft.name_fr}
-          onChange={(v) => patch({ name_fr: v })}
-        />
-        <TextField
-          label="Name plural (EN)"
-          value={draft.name_en_plural}
-          onChange={(v) => patch({ name_en_plural: v })}
-        />
-        <TextField
-          label="Name plural (FR)"
-          value={draft.name_fr_plural}
-          onChange={(v) => patch({ name_fr_plural: v })}
-        />
         <EnumSelect
           label="Typical state"
           value={draft.typical_state}
@@ -147,8 +128,7 @@ export function IngredientForm({
                 ? { serving_mode: v }
                 : {
                     serving_mode: v,
-                    unit_label_en: undefined,
-                    unit_label_fr: undefined,
+                    names: withoutUnitLabels(draft.names),
                   },
             )
           }
@@ -166,28 +146,18 @@ export function IngredientForm({
       </section>
 
       {draft.serving_mode === "item" && (
-        <section className="space-y-2 p-3 rounded border border-[var(--color-border)] bg-[var(--color-surface-2)]">
-          <p className="text-xs text-[var(--color-text-muted)]">
-            Optional. If set, these labels name one unit (e.g. “egg” / “oeuf”)
-            so UIs can show “2 eggs”. Leave empty to skip — the unit weight
-            comes from the state <code>portion_g</code> below regardless.
-          </p>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-4">
-            <TextField
-              label="Unit label (EN) — optional"
-              value={draft.unit_label_en}
-              onChange={(v) => patch({ unit_label_en: v })}
-              placeholder="egg"
-            />
-            <TextField
-              label="Unit label (FR) — optional"
-              value={draft.unit_label_fr}
-              onChange={(v) => patch({ unit_label_fr: v })}
-              placeholder="oeuf"
-            />
-          </div>
-        </section>
+        <p className="text-xs text-[var(--color-text-muted)]">
+          Unit labels are optional. If set, they name one unit (e.g. “egg” /
+          “oeuf”) so UIs can show “2 eggs”. The unit weight comes from the state{" "}
+          <code>portion_g</code> below regardless.
+        </p>
       )}
+
+      <NamesField
+        names={draft.names}
+        showUnitLabels={draft.serving_mode === "item"}
+        onChange={(names) => patch({ names })}
+      />
 
       <FieldShell
         label="States"
@@ -230,16 +200,6 @@ export function IngredientForm({
       />
 
       <div className="grid grid-cols-2 gap-x-6 gap-y-4">
-        <StringListField
-          label="Aliases (EN)"
-          value={draft.aliases_en}
-          onChange={(v) => patch({ aliases_en: v })}
-        />
-        <StringListField
-          label="Aliases (FR)"
-          value={draft.aliases_fr}
-          onChange={(v) => patch({ aliases_fr: v })}
-        />
         <CheckboxSetField
           label="Serving unit types"
           value={draft.serving_unit_types}

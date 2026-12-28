@@ -24,7 +24,7 @@ function scoreColor(value: number): string {
 
 function dimensionTitle(c: CompletenessScore): string {
   return [
-    `Identity ${c.identity}/100 — name_fr / typical_state / can_eat_*`,
+    `Identity ${c.identity}/100 — French name / typical_state / can_eat_*`,
     `Sources ${c.sources}/100 — ${c.validated_mapping_count} validated, ${c.linked_mapping_count} linked, ${c.mapping_count} total`,
     `Cooking ${c.cooking}/100 — ${c.relationship_count} relationship(s)${
       c.needs_cooking ? "" : " (N/A: raw only)"

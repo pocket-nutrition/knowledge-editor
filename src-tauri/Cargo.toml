@@ -36,8 +36,8 @@ anyhow = "1"
 thiserror = "2"
 parking_lot = "0.13"
 tempfile = "3"
-notify = "8"
-notify-debouncer-full = "0.7"
+notify = "9"
+notify-debouncer-full = "0.8"
 dirs = "7"
 toml = "1.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -46,5 +46,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-rstest = "0.28"
+rstest = "0.29"
 

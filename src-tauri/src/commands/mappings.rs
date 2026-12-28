@@ -7,7 +7,7 @@
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
-use crate::model::{Source, SourceMapping, SourceMappingCookingMethod};
+use crate::model::{Actor, Source, SourceMapping, SourceMappingCookingMethod};
 use crate::yaml_io::write_yaml_atomic;
 
 use super::AppState;
@@ -21,7 +21,8 @@ pub fn unlink_mapping(
     source_id: String,
 ) -> AppResult<SourceMapping> {
     update_mapping(&state, source, &source_id, |m| {
-        m.canonical_ingredient_id = None;
+        m.unlink(Actor::Human);
+        Ok(())
     })
 }
 
@@ -34,6 +35,7 @@ pub fn mark_mapping_composite(
 ) -> AppResult<SourceMapping> {
     update_mapping(&state, source, &source_id, |m| {
         m.canonical_ingredient_id = Some(SourceMapping::COMPOSITE_SENTINEL.into());
+        Ok(())
     })
 }
 
@@ -46,19 +48,7 @@ pub fn validate_mapping(
     source: Source,
     source_id: String,
 ) -> AppResult<SourceMapping> {
-    update_mapping(&state, source, &source_id, |m| {
-        m.match_method = Some("manual".into());
-        m.confidence = Some(1.0);
-    })
-    .and_then(|m| {
-        if m.is_linked() {
-            Ok(m)
-        } else {
-            Err(AppError::InvalidInput(
-                "cannot validate an unlinked or composite mapping".into(),
-            ))
-        }
-    })
+    update_mapping(&state, source, &source_id, SourceMapping::confirm_link)
 }
 
 /// Sets the `cooking_method` on an existing source mapping so it is grouped
@@ -72,6 +62,7 @@ pub fn set_mapping_cooking_method(
 ) -> AppResult<SourceMapping> {
     update_mapping(&state, source, &source_id, |m| {
         m.cooking_method = Some(cooking_method);
+        Ok(())
     })
 }
 
@@ -85,9 +76,7 @@ pub fn link_mapping(
     ingredient_id: String,
 ) -> AppResult<SourceMapping> {
     update_mapping(&state, source, &source_id, |m| {
-        m.canonical_ingredient_id = Some(ingredient_id);
-        m.match_method = Some("manual".into());
-        m.confidence = Some(1.0);
+        m.link_to(&ingredient_id, Actor::Human)
     })
 }
 
@@ -108,7 +97,7 @@ pub fn search_unlinked_mappings(
         .mappings
         .values()
         .filter(|m| m.is_unlinked())
-        .filter(|m| source.map_or(true, |s| m.source == s))
+        .filter(|m| source.is_none_or(|s| m.source == s))
         .filter(|m| {
             if q.is_empty() {
                 return true;
@@ -116,7 +105,7 @@ pub fn search_unlinked_mappings(
             let label_match = m
                 .label
                 .as_deref()
-                .map_or(false, |l| l.to_lowercase().contains(&q));
+                .is_some_and(|l| l.to_lowercase().contains(&q));
             let id_match = m.source_id.to_lowercase().contains(&q);
             label_match || id_match
         })
@@ -132,7 +121,7 @@ pub fn search_unlinked_mappings(
     Ok(results)
 }
 
-fn update_mapping<F: FnOnce(&mut SourceMapping)>(
+fn update_mapping<F: FnOnce(&mut SourceMapping) -> Result<(), String>>(
     state: &State<'_, AppState>,
     source: Source,
     source_id: &str,
@@ -146,7 +135,7 @@ fn update_mapping<F: FnOnce(&mut SourceMapping)>(
             .cloned()
             .ok_or_else(|| AppError::NotFound(format!("mapping {}#{source_id}", source.as_dir())))?
     };
-    mutate(&mut updated);
+    mutate(&mut updated).map_err(AppError::InvalidInput)?;
 
     let path = state.repo.mapping_path(source.as_dir(), &updated.source_id);
     let as_value = serde_yaml::to_value(&updated)?;

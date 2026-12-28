@@ -1,7 +1,7 @@
 # Contributing to Pocket Nutrition Knowledge Editor
 
 Thanks for your interest in contributing. This is a local-only desktop tool (Tauri 2 +
-React 19 + TypeScript) for editing the `pocket-nutrition/knowledge` YAML catalogue — there
+React 19 + TypeScript) for editing the [`knowledge`](https://github.com/pocket-nutrition/knowledge) YAML catalogue — there
 is no server deployment involved, which keeps the contribution loop simple.
 
 ## Development Setup
@@ -79,7 +79,7 @@ priority order, first match wins:
    ```
 
    The same config file can also set `community_url` and `community_reload_token`, used by the
-   "trigger reload" feature that calls a local `pocket-nutrition/community` instance
+   "trigger reload" feature that calls a local [`community`](https://github.com/pocket-nutrition/community) instance
    (defaults to `http://localhost:8001`).
 3. **Hard default** — `~/dev/pocketnutrition/knowledge`, if neither of the
    above is set.
@@ -92,7 +92,7 @@ a bug.
 
 The app's built-in git integration (`git_status` command) is **read-only** — it never commits
 or pushes on your behalf. After editing ingredients through the UI, you are expected to review
-and commit the changes to `pocket-nutrition/knowledge` yourself using your normal `git` workflow.
+and commit the changes to [`knowledge`](https://github.com/pocket-nutrition/knowledge) yourself using your normal `git` workflow.
 
 ## Branch and PR Workflow
 

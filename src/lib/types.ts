@@ -55,32 +55,52 @@ export type Source =
   | "usda"
   | "usda_foundation"
   | "usda_sr"
+  | "bls"
+  | "nevo"
+  | "matvaretabellen"
+  | "livsmedelsverket"
+  | "frida"
+  | "fineli"
+  | "isgem"
+  | "crea"
   | "reference";
 
 export type ServingMode = "item" | "weight" | "volume" | "measure";
 
+/** What a food is called in one language. */
+export interface FoodNames {
+  name: string;
+  plural?: string;
+  aliases?: string[];
+  /** Name of one unit when serving_mode is "item". */
+  unit_label?: string;
+}
+
 export interface Ingredient {
   id: string;
-  name_en: string;
-  name_fr?: string;
-  name_en_plural?: string;
-  name_fr_plural?: string;
+  /** Two-letter language code → names. "en" is required. */
+  names: Record<string, FoodNames>;
   // serving_mode = "item" → eaten by countable unit (egg, yogurt); the
-  // unit_label_* give the per-unit name. Absent defaults to weight downstream.
+  // unit_label of each language names the unit. Absent defaults to weight downstream.
   serving_mode?: ServingMode;
-  unit_label_en?: string;
-  unit_label_fr?: string;
   food_group: FoodGroup;
   states: Record<StateKey, StateMetadata>;
   notes?: string;
   can_eat_raw?: boolean;
   can_eat_cooked?: boolean;
   typical_state?: TypicalState;
-  aliases_en?: string[];
-  aliases_fr?: string[];
   serving_unit_types?: string[];
   display_unit?: "g" | "ml";
   absorption_factors?: Record<string, number>;
+  foodex2?: string;
+  /** Base ingredient whose cooking yields this one inherits. */
+  variant_of?: string;
+  /** Same food as this parent: it takes every value it does not store. */
+  extends?: string;
+  made_from?: { ingredient: string; process: string };
+  part_of?: string;
+  /** Why no food table describes this food. */
+  unavailable?: string;
 }
 
 export interface SourceMapping {
@@ -93,12 +113,17 @@ export interface SourceMapping {
   confidence?: number;
   meta?: Record<string, string>;
   notes?: string;
+  /** Why the training pipeline does not read this row. */
+  ignored?: string;
+  /** Verdict of the reader who compared the row with the ingredient. */
+  review?: { ingredient: string; verdict: string; reader: string; reason: string; rechecked_by?: string };
 }
 
 export interface CookingRelationship {
   raw_id: string;
   cooking_method: CookingMethod;
-  yield_factor: number;
+  /** Absent when nobody measured it: the file only holds retentions. */
+  yield_factor?: number;
   confidence?: number;
   source?: string;
   notes?: string;

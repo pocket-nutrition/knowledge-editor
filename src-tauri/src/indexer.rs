@@ -106,5 +106,5 @@ fn load_relationships(idx: &mut Index, dir: &Path) {
 fn is_yaml(p: &Path) -> bool {
     p.is_file()
         && p.extension()
-            .map_or(false, |ext| ext == "yaml" || ext == "yml")
+            .is_some_and(|ext| ext == "yaml" || ext == "yml")
 }

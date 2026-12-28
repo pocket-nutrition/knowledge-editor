@@ -36,7 +36,9 @@ pub fn write_yaml_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> 
     let yaml = serde_yaml::to_string(value)?;
     // serde_yaml v0.9 adds a `---\n` document marker we don't want, since
     // existing files in pocket-nutrition/knowledge omit it.
-    let trimmed = yaml.strip_prefix("---\n").map(String::from).unwrap_or(yaml);
+    let trimmed = yaml.strip_prefix("---\n").unwrap_or(&yaml);
+    // Norwegian under `names`: PyYAML, which reads these files, takes a bare `no` for false.
+    let trimmed = trimmed.replace("\n  no:\n", "\n  'no':\n");
 
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.write_all(trimmed.as_bytes())?;
@@ -44,4 +46,25 @@ pub fn write_yaml_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> 
     tmp.persist(path)
         .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_norwegian_language_code_is_written_between_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("apple.yaml");
+        let names = BTreeMap::from([(
+            "names",
+            BTreeMap::from([("no", BTreeMap::from([("name", "eple")]))]),
+        )]);
+
+        write_yaml_atomic(&path, &names).unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(written, "names:\n  'no':\n    name: eple\n");
+    }
 }

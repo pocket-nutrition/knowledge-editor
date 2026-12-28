@@ -210,7 +210,7 @@ export function IngredientDetail() {
             >
               <span className="font-mono text-xs">{r.cooking_method}</span>
               <span className="text-[var(--color-text-muted)]">
-                yield {r.yield_factor.toFixed(3)} · {r.source ?? "—"}
+                yield {r.yield_factor?.toFixed(3) ?? "—"} · {r.source ?? "—"}
               </span>
             </li>
           ))}
@@ -232,7 +232,7 @@ export function IngredientDetail() {
               ← back to list
             </button>
             <h1 className="text-2xl font-semibold mt-1">
-              Edit · {ingredient.name_en}
+              Edit · {ingredient.names.en.name}
             </h1>
             <div className="text-sm text-[var(--color-text-muted)] font-mono">
               {ingredient.id}
@@ -282,9 +282,9 @@ export function IngredientDetail() {
           >
             ← back to list
           </Link>
-          <h1 className="text-2xl font-semibold mt-1">{ingredient.name_en}</h1>
+          <h1 className="text-2xl font-semibold mt-1">{ingredient.names.en.name}</h1>
           <div className="text-sm text-[var(--color-text-muted)]">
-            {ingredient.name_fr} ·{" "}
+            {ingredient.names.fr?.name} ·{" "}
             <span className="font-mono">{ingredient.id}</span>
           </div>
         </div>
@@ -317,7 +317,7 @@ export function IngredientDetail() {
       {cloneOpen && (
         <CloneIngredientPanel
           sourceId={ingredient.id}
-          sourceNameEn={ingredient.name_en}
+          sourceNameEn={ingredient.names.en.name}
           onClose={() => setCloneOpen(false)}
         />
       )}
@@ -354,9 +354,9 @@ export function IngredientDetail() {
           label="Serving mode"
           value={
             ingredient.serving_mode === "item"
-              ? `item (${ingredient.unit_label_en ?? "?"} / ${
-                  ingredient.unit_label_fr ?? "?"
-                })`
+              ? `item (${Object.values(ingredient.names)
+                  .map((entry) => entry.unit_label ?? "?")
+                  .join(" / ")})`
               : ingredient.serving_mode
           }
         />
@@ -389,10 +389,15 @@ export function IngredientDetail() {
         </ul>
       </section>
 
-      {(ingredient.aliases_en?.length || ingredient.aliases_fr?.length) && (
+      {Object.values(ingredient.names).some((entry) => entry.aliases?.length) && (
         <section className="grid grid-cols-2 gap-6 text-sm">
-          <AliasList label="Aliases (EN)" value={ingredient.aliases_en} />
-          <AliasList label="Aliases (FR)" value={ingredient.aliases_fr} />
+          {Object.entries(ingredient.names).map(([lang, entry]) => (
+            <AliasList
+              key={lang}
+              label={`Aliases (${lang.toUpperCase()})`}
+              value={entry.aliases}
+            />
+          ))}
         </section>
       )}
 
@@ -474,6 +479,10 @@ function MappingRow({
         <div className="text-xs text-[var(--color-text-muted)]">
           {mapping.match_method ?? "—"} ·{" "}
           {mapping.confidence != null ? mapping.confidence.toFixed(2) : "—"}
+          {mapping.review && (
+            <span title={mapping.review.reason}> · {mapping.review.verdict.replace("_", " ")}</span>
+          )}
+          {mapping.ignored && <span title={mapping.ignored}> · not used</span>}
         </div>
       </div>
       <div className="flex items-center gap-1 shrink-0">

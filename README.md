@@ -1,10 +1,10 @@
 # Pocket Nutrition Knowledge Editor
 
-Desktop GUI (Tauri 2 + React + TypeScript) for browsing and editing the `pocket-nutrition/knowledge` YAML ingredient catalogue.
+Desktop GUI (Tauri 2 + React + TypeScript) for browsing and editing the [`knowledge`](https://github.com/pocket-nutrition/knowledge) YAML ingredient catalogue.
 
 This is a **local-only** desktop tool — it is not deployed anywhere and has no server component.
 It reads and writes YAML files directly in a local clone of
-[`pocket-nutrition/knowledge`](https://github.com/pocket-nutrition/knowledge); changes must be
+[`knowledge`](https://github.com/pocket-nutrition/knowledge); changes must be
 committed and pushed from that clone using your normal `git` workflow (this app's git
 integration is read-only, showing status only).
 
@@ -22,7 +22,7 @@ is for building the editor yourself.
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Node.js | 18+ | `brew install node` |
+| Node.js | 20.19+ or 22.12+ (Vite's range) | `brew install node` |
 | Rust + Cargo | stable | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
 
 ### Make sure Cargo is in your PATH
@@ -51,7 +51,7 @@ npm install
 
 ## Point the app at a knowledge repo clone
 
-The app needs a local clone of `pocket-nutrition/knowledge` on disk. It looks for one in this
+The app needs a local clone of [`knowledge`](https://github.com/pocket-nutrition/knowledge) on disk. It looks for one in this
 order (first match wins):
 
 1. `POCKET_NUTRITION_KNOWLEDGE_PATH` environment variable
